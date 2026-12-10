@@ -14,5 +14,8 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "web-push": "^3.6.7"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.33.5"
   }
 }

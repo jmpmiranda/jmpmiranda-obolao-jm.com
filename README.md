@@ -226,16 +226,15 @@ O resultado aparece nos logs do Render, numa linha que começa com
 `📥 importação de palpites:`. Isso lança palpite depois do jogo, então só use
 com palpites mandados **antes** do jogo começar (guarde as mensagens).
 
-## Esqueci a senha e não tenho o código de recuperação
+## Como são as notificações
 
-- O **criador do grupo** abre Configurações → Participantes e toca em **🔑 Senha**
-  ao lado do nome da pessoa: o app mostra uma senha temporária (8 caracteres).
-  A pessoa entra com o email de sempre + essa senha. Só funciona para membros
-  do grupo de quem pede, nunca para a própria conta, e derruba as sessões abertas
-  dela. Não mexe no código de recuperação.
-- Depois, em **Configurações → Minha senha e código de recuperação**, a pessoa
-  troca a senha por uma que escolha e **gera um novo código de recuperação**
-  (aparece uma única vez — anotar).
+- **Título curto** (cabe numa linha): `⚽ GOL! ARS 1 x 0 CHE`, `🟢 Começou! ARS x CHE`, `🏁 Fim! ARS 2 x 1 CHE`.
+- **Corpo:** nomes dos times (e o minuto, quando a API informa) e o seu palpite,
+  por ex. `Seu palpite: 2–1 (vale 5 pts)` ou `Seu palpite: 2–1 → 5 pts` no fim do jogo.
+- **No gol, o ícone da notificação é o escudo do time que marcou.** O servidor
+  converte escudos em SVG pra PNG usando o pacote `sharp` (instalado como
+  dependência opcional; sem ele, esses times usam o ícone padrão do app).
+  No iPhone o sistema ignora ícones personalizados e mostra o ícone do app.
 
 ## Instalando como app no celular (PWA, de graça)
 
