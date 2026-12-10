@@ -13,6 +13,9 @@ const Pontuacao = require("./public/scoring.js");
 // notificações no celular (Web Push). Se o pacote não estiver instalado o resto do app segue funcionando.
 let webpush = null;
 try { webpush = require("web-push"); } catch { console.warn("⚠️  pacote web-push não instalado — notificações desligadas. Rode npm install."); }
+// opcional: converte escudos em SVG pra PNG (notificação só aceita imagem comum). Sem ele, esses escudos não aparecem.
+let sharp = null;
+try { sharp = require("sharp"); } catch { console.warn("⚠️  pacote sharp não instalado — escudos em SVG não aparecem nas notificações."); }
 
 const app = express();
 
@@ -662,14 +665,14 @@ function segueJogo(db, email, ligaId, j) {
 function linhasDePalpite(db, email, ligaId, j, comoEstaValendo) {
   const meusGrupos = Object.values(db.groups).filter((g) => g.liga === ligaId && g.membros[email]);
   const linhas = [];
-  for (const g of meusGrupos.slice(0, 3)) {
+  for (const g of meusGrupos.slice(0, 2)) {
     const p = g.palpites[email] && g.palpites[email][j.id];
     const nomeGrupo = meusGrupos.length > 1 ? ` (${g.nome})` : "";
-    if (!p) { linhas.push(`Sem palpite seu${nomeGrupo}`); continue; }
+    if (!p) { linhas.push(`Você não palpitou${nomeGrupo}`); continue; }
     let txt = `Seu palpite${nomeGrupo}: ${p.h ?? 0}–${p.a ?? 0}`;
     const pts = Pontuacao.pointsFor(p, j);
     if (pts && comoEstaValendo === "final") txt += ` → ${pts.total} pts`;
-    else if (pts && comoEstaValendo === "live") txt += ` · vale ${pts.total} pts agora`;
+    else if (pts && comoEstaValendo === "live") txt += ` (vale ${pts.total} pts)`;
     linhas.push(txt);
   }
   return linhas;
@@ -726,20 +729,24 @@ function prepararNotificacoes(db, ligaId, jogos) {
       }
 
       if (tipo && !jaEnviado && inscritos.size && agora - ko < IDADE_MAX_EVENTO_MS) {
+        // Título CURTO (cabe numa linha): só o placar. O resto (nomes, minuto, seu palpite) vai no corpo.
         const placar = `${j.ha} ${j.hs} x ${j.as} ${j.aa}`;
         const minuto = j.minuto != null ? ` · ${j.minuto}'` : "";
-        const marcou = atual.h > prev.h ? j.ha : atual.a > prev.a ? j.aa : null;
-        let titulo, fixa, ttl, valendo;
-        if (tipo === "inicio") { titulo = `🟢 Começou! ${j.ha} x ${j.aa}`; fixa = true; ttl = 600; valendo = "live"; }
+        const timeQueMarcou = atual.h > prev.h ? j.haId : atual.a > prev.a ? j.aaId : null; // o escudo dele aparece na notificação do gol
+        let titulo, fixa, ttl, valendo, icone = null;
+        if (tipo === "inicio") { titulo = `🟢 Começou! ${j.ha} x ${j.aa}`; fixa = true; ttl = 600; valendo = "inicio"; } // no início não mostra "vale 0 pts" (ainda é 0x0)
         else if (tipo === "gol") {
-          titulo = `⚽ GOL${marcou ? ` do ${marcou}` : ""}! ${placar}${minuto}`;
+          titulo = `⚽ GOL! ${placar}`;
+          icone = timeQueMarcou ? `/escudo/${timeQueMarcou}.png` : null;
           fixa = true; ttl = 600; valendo = "live";
-        } else { titulo = `🏁 Fim de jogo: ${placar}`; fixa = false; ttl = 3600; valendo = "final"; }
+        } else { titulo = `🏁 Fim! ${placar}`; fixa = false; ttl = 3600; valendo = "final"; }
 
         for (const email of inscritos) {
           if (!segueJogo(db, email, ligaId, j)) continue; // só recebe quem segue o time da casa ou o visitante (ou "seguir tudo")
-          const corpo = [`${j.home} x ${j.away}`, ...linhasDePalpite(db, email, ligaId, j, valendo)].join("\n");
-          empurrar(email, { title: titulo, body: corpo, tag: `jogo-${j.id}`, renotify: true, fixa, url: "/" }, `j${j.id}`, ttl);
+          const corpo = [`${j.home} x ${j.away}${minuto}`, ...linhasDePalpite(db, email, ligaId, j, valendo)].join("\n");
+          const payload = { title: titulo, body: corpo, tag: `jogo-${j.id}`, renotify: true, fixa, url: "/" };
+          if (icone) payload.icon = icone;
+          empurrar(email, payload, `j${j.id}`, ttl);
         }
       }
     }
@@ -828,31 +835,6 @@ app.post("/api/conta/recuperar", async (req, res) => {
   }
   await saveDb(db);
   res.json({ ok: true });
-});
-
-/* trocar a própria senha (logado): pede a senha atual */
-app.post("/api/conta/senha", autenticar, async (req, res) => {
-  const { senhaAtual, novaSenha } = req.body || {};
-  const u = req.db.users[req.userEmail];
-  if (!u || u.senhaHash !== hash(senhaAtual || "")) return res.status(401).json({ erro: "a senha atual está incorreta" });
-  if (!novaSenha || novaSenha.length < 6) return res.status(400).json({ erro: "a nova senha precisa ter pelo menos 6 caracteres" });
-  u.senhaHash = hash(novaSenha);
-  for (const [tok, sess] of Object.entries(req.db.sessions)) { // derruba as outras sessões, mantém esta
-    if (sess.email === req.userEmail && tok !== req.token) delete req.db.sessions[tok];
-  }
-  await saveDb(req.db);
-  res.json({ ok: true });
-});
-
-/* gera um NOVO código de recuperação (logado, pedindo a senha): pra quem perdeu o código ou nunca anotou */
-app.post("/api/conta/novo-codigo", autenticar, async (req, res) => {
-  const { senha } = req.body || {};
-  const u = req.db.users[req.userEmail];
-  if (!u || u.senhaHash !== hash(senha || "")) return res.status(401).json({ erro: "a senha está incorreta" });
-  const codigoRecuperacao = gerarCodigo() + gerarCodigo();
-  u.codigoRecuperacaoHash = hash(codigoRecuperacao);
-  await saveDb(req.db);
-  res.json({ codigoRecuperacao }); // só aparece agora, uma vez
 });
 
 app.post("/api/conta/entrar", async (req, res) => {
@@ -1043,6 +1025,45 @@ app.get("/api/jogos/:jogoId/escalacao", autenticar, async (req, res) => {
   res.json(dados);
 });
 
+/* ---------------- escudos dos times (ícone das notificações de gol) ----------------
+   A notificação só aceita imagem comum (PNG/JPG). Boa parte dos escudos da API é SVG, então o servidor
+   busca o escudo, converte pra PNG (se tiver o pacote sharp) e guarda em memória. Só busca escudos que
+   já conhece pelos jogos (nunca uma URL qualquer), e só do site de escudos da football-data.org. */
+const escudoCache = new Map(); // teamId -> { em, buf, tipo }
+function urlDoEscudo(teamId) {
+  for (const id of LEAGUE_IDS) {
+    for (const j of scoresCache[id].jogos || []) {
+      if (j.haId === teamId) return j.haEscudo;
+      if (j.aaId === teamId) return j.aaEscudo;
+    }
+  }
+  return null;
+}
+app.get("/escudo/:arquivo", async (req, res) => {
+  const m = /^(\d+)\.png$/.exec(req.params.arquivo);
+  if (!m) return res.status(404).end();
+  const teamId = Number(m[1]);
+  let item = escudoCache.get(teamId);
+  if (!item || Date.now() - item.em > 24 * 3600 * 1000) {
+    const url = urlDoEscudo(teamId);
+    if (!url || !/^https:\/\/crests\.football-data\.org\//.test(url)) return res.status(404).end();
+    const r = await fetch(url);
+    if (!r.ok) return res.status(404).end();
+    const bruto = Buffer.from(await r.arrayBuffer());
+    const ehSvg = /svg/i.test(r.headers.get("content-type") || "") || /\.svg(\?|$)/i.test(url);
+    if (ehSvg) {
+      if (!sharp) return res.status(404).end(); // sem conversor: sem escudo (a notificação usa o ícone padrão)
+      const buf = await sharp(bruto, { density: 192 }).resize(192, 192, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      item = { em: Date.now(), buf, tipo: "image/png" };
+    } else {
+      item = { em: Date.now(), buf: bruto, tipo: r.headers.get("content-type") || "image/png" };
+    }
+    escudoCache.set(teamId, item);
+  }
+  res.set("Content-Type", item.tipo).set("Cache-Control", "public, max-age=604800");
+  res.send(item.buf);
+});
+
 /* ---------------- rotas de placares/ligas ---------------- */
 
 app.get("/api/ligas", (req, res) => {
@@ -1156,27 +1177,6 @@ app.post("/api/grupos/:code/trocar-senha", autenticar, async (req, res) => {
   g.removidos = {}; // a senha nova é a nova "porta de entrada": quem foi removido antes pode voltar se receber a senha nova
   await saveDb(db);
   res.json({ ok: true });
-});
-
-/* Esqueci a senha e não tenho o código: o CRIADOR do grupo gera uma senha temporária pra um participante.
-   - só vale pra membros do grupo de quem pede, e nunca pra si mesmo;
-   - derruba as sessões da pessoa; ela entra com o email + a senha temporária e troca em Configurações → Minha senha;
-   - NÃO mexe no código de recuperação (assim o criador não fica com acesso permanente à conta). */
-app.post("/api/grupos/:code/membros/:id/nova-senha", autenticar, async (req, res) => {
-  const db = req.db;
-  const g = db.groups[req.params.code];
-  if (!g) return res.status(404).json({ erro: "grupo não encontrado" });
-  if (g.criadoPorEmail !== req.userEmail) return res.status(403).json({ erro: "só quem criou o grupo pode gerar senha temporária" });
-  const alvo = Object.keys(g.membros).find((email) => idAnonimo(email) === req.params.id);
-  if (!alvo || !db.users[alvo]) return res.status(404).json({ erro: "participante não encontrado nesse grupo" });
-  if (alvo === req.userEmail) return res.status(400).json({ erro: "essa é a sua conta — use a recuperação de senha na tela de login" });
-  let senha = "";
-  for (let i = 0; i < 8; i++) senha += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
-  db.users[alvo].senhaHash = hash(senha);
-  for (const [tok, sess] of Object.entries(db.sessions)) if (sess.email === alvo) delete db.sessions[tok];
-  await saveDb(db);
-  console.log(`🔑 senha temporária gerada para "${db.users[alvo].nome}" pelo criador "${db.users[req.userEmail].nome}" (grupo ${req.params.code})`);
-  res.json({ senha, nome: db.users[alvo].nome });
 });
 
 /* só o criador pode tirar alguém do grupo. O participante perde os palpites daquele grupo e
